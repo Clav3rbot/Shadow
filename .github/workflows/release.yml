@@ -1,0 +1,87 @@
+name: Build e release
+
+# Da main e non dai tag: una cache salvata da un tag non si vede dalla release successiva.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    # GitHub cancella le cache non usate da 7 giorni.
+    - cron: '0 6 * * 1,4'
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if out=$(gh release view "v$version" 2>&1); then
+            release=false
+          elif echo "$out" | grep -q "release not found"; then
+            release=true
+          else
+            echo "$out"; exit 1
+          fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "v$version, release: $release"
+
+  build:
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Versione fissa: la chiave della cache la contiene, e con stable ogni nuova Rust la azzera.
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release
+
+      - run: cargo build --release --locked
+
+      - name: Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          git log -1 --format=%b -G '^version = ' -- Cargo.toml > notes.md
+          gh release create "v$VERSION" target/release/shadow.exe \
+            --title "Shadow $VERSION" --notes-file notes.md --target "$GITHUB_SHA"
+
+  keep-cache:
+    if: github.event_name != 'push'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release
+          save-if: false

@@ -1,0 +1,7 @@
+/target
+__pycache__/
+*.lnk
+/backup/
+# Documenti personali usati come copione, non fanno parte del progetto
+/*.md
+!/README.md
